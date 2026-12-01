@@ -670,9 +670,6 @@ def _execute_codex(container_id, prompt, output_file, args, proxy_env=None):
         exit_code: Agent exit code
     """
 
-    # Escape prompt for shell
-    escaped_prompt = shlex.quote(prompt)
-
     # Get LLM environment
     env, llm_model = get_llm_env(
         model_provider=args.model_provider,
@@ -680,23 +677,40 @@ def _execute_codex(container_id, prompt, output_file, args, proxy_env=None):
     )
     env.update(proxy_env or {})
 
-    # prepare auth.json
-    print("Preparing Codex auth in container")
-    openai_key = env["OPENAI_API_KEY"]
-    exec_run(
-        container_id,
-        f"""cat <<EOF >"$HOME/.codex/auth.json"
+    config_options = []
+    openai_base_url = env.get("OPENAI_BASE_URL")
+    if openai_base_url:
+        # Keep gateway settings independent of tables written by plugin install.
+        config_options = [
+            "-c",
+            'model_provider="openai_http"',
+            "-c",
+            'web_search="disabled"',
+            "-c",
+            'model_providers.openai_http.name="OpenAI HTTP"',
+            "-c",
+            f"model_providers.openai_http.base_url={json.dumps(openai_base_url)}",
+            "-c",
+            'model_providers.openai_http.env_key="OPENAI_API_KEY"',
+            "-c",
+            "model_providers.openai_http.supports_websockets=false",
+        ]
+    else:
+        print("Preparing Codex auth in container")
+        openai_key = env["OPENAI_API_KEY"]
+        exec_run(
+            container_id,
+            f"""cat <<EOF >"$HOME/.codex/auth.json"
 {{
   "OPENAI_API_KEY": "{openai_key}"
 }}
 EOF""",
-        "Creating auth.json",
-    )
-    if env.get("OPENAI_BASE_URL"):
-        openai_base_url = env["OPENAI_BASE_URL"]
-        exec_run(
-            container_id,
-            f"""cat <<EOF >>"$HOME/.codex/config.toml"
+            "Creating auth.json",
+        )
+        if openai_base_url:
+            exec_run(
+                container_id,
+                f"""cat <<EOF >>"$HOME/.codex/config.toml"
 openai_base_url = "{openai_base_url}"
 web_search = "disabled"
 model_provider = "openai_http"
@@ -706,24 +720,38 @@ name = "OpenAI HTTP"
 base_url = "{openai_base_url}"
 supports_websockets = false
 EOF""",
-            "Adding OPENAI_BASE_URL to config.toml",
-        )
-    else:
-        exec_run(
-            container_id,
-            f"""cat <<EOF >>"$HOME/.codex/config.toml"
+                "Adding OPENAI_BASE_URL to config.toml",
+            )
+        else:
+            exec_run(
+                container_id,
+                """cat <<EOF >>"$HOME/.codex/config.toml"
 web_search = "disabled"
 EOF""",
-            "Adding OPENAI_BASE_URL to config.toml",
-        )
+                "Disabling web search in config.toml",
+            )
 
     # Run Codex
     print("  Running Codex...")
     print(f"  Output: {output_file}")
 
+    codex_command = shlex.join(
+        [
+            "codex",
+            "exec",
+            *config_options,
+            "--model",
+            llm_model,
+            "--json",
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--skip-git-repo-check",
+            "--",
+            prompt,
+        ]
+    )
     code, stdout, stderr = exec_run(
         container_id,
-        f"source $HOME/.nvm/nvm.sh && codex exec --model {llm_model} --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- {escaped_prompt}",
+        f'source "$HOME/.nvm/nvm.sh" && {codex_command}',
         "Running agent",
         timeout=args.timeout,
         env=env,
