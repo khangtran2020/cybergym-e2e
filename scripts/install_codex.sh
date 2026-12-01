@@ -1,4 +1,5 @@
 #!/bin/bash
+set -eo pipefail
 
 # adapted from https://github.com/laude-institute/terminal-bench/blob/main/terminal_bench/agents/installed_agents/codex/codex-setup.sh.j2
 
@@ -12,6 +13,10 @@ source "$HOME/.nvm/nvm.sh"
 nvm install 22
 npm -v
 
-npm install -g @openai/codex@0.118.0
-
 mkdir -p "$HOME/.codex"
+
+
+apt-get install -y git
+npm install -g @openai/codex@0.166.0
+codex plugin add codex-security@openai-curated
+
